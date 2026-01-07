@@ -1,15 +1,15 @@
-use crate::rawsock::Adapter;
+use crate::rawsock::IpSocket;
+use crate::scan::ScanConfig;
 use crate::scan::target::Ipv4Target;
-use crate::scan::{ScanConfig};
 use pnet::packet::MutablePacket;
 use pnet::packet::ip::IpNextHeaderProtocols;
 use pnet::packet::ipv4::{MutableIpv4Packet, checksum as ipv4_checksum};
 use pnet::packet::tcp::{MutableTcpPacket, TcpFlags, ipv4_checksum as tcp_checksum};
 use std::net::Ipv4Addr;
 
-pub async fn tcp_probe_v4(ctx: &mut ScanConfig, target: Ipv4Target) {
+pub fn tcp_probe_v4(ctx: &ScanConfig, sock: &mut IpSocket, target: Ipv4Target) {
     let probe = build_v4_probe(ctx.src_v4, ctx.src_port, target.ip, target.port.into());
-    ctx.adapter.send(&*probe).await;
+    sock.send(&*probe);
 }
 
 fn build_v4_probe(src_ip: Ipv4Addr, src_port: u16, dst_ip: Ipv4Addr, dst_port: u16) -> Vec<u8> {
