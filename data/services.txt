@@ -1,0 +1,42 @@
+version 1
+
+; SSH
+match   ssh-hello       tcp             ssh                 r/^SSH-(?<Version>[0-9.]+)-(?<Server>[^ \r\n]+)(?<Comment>[^\r\n]*)/
+
+; HTTP/1.1
+probe   http-1-1        tcp/{80,8000,8080,8888,8900,5000}   s"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"
+match   http            tcp             http                r/^HTTP//\d+\.\d+\s\d{3}\s[ -~]*\r\n/
+
+; SMTP and FTP
+match   smtp-hello      tcp             smtp                r/^(?<Status>220)(?: (?<FQDN>[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\.?)| .*smtp.*?)(?: (?<Comment>.*SMTP.*))?\r\n/
+match   ftp-hello       tcp             ftp                 r/^(?<Status>220)(?: (?<Comment>.*FTP.*))?\r\n/
+match   smtp-ftp-hello  tcp             smtp-ftp            r/^(?<Status>220).*\r\n/
+
+; SSL/TLS
+probe   tls-1-2         tcp/{443,9443,2083,2087,853,465,5061,992,993,995,636,990,6697}       x"160301009d010000990303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f00001cc02cc02bc030c02fc024c023c028c027c014c013009d009c003d003c01000054000000090007000004612e636f000b000403000102000a000c000a001d0017001e00190018002300000016000000170000000d0018001604030503060308040805080604010501060102010203002b0003020303 15030000020200"
+match   ssl-tls         tcp             tls-alert           r/^\x15\x03[\x00-\x04]\x00\x02[\x01\x02].$/
+match   ssl-tls         tcp             tls-handshake       r/^\x16\x03[\x00-\x04]..[\x00\x01\x02\x04\x08\x0b-\x10\x14].../
+
+; Minecraft
+probe   mc-java-ping    tcp/{25565}     x"0b00ffffffff7f010063dd01 0100"
+match   mc-java-ping    tcp             minecraft-java      r/^[\x7f-\xff]{0,4}[\x00-\x7f]\x00.{1,3}(?<ServerInformation>\{.*?"version"[^}]*"name")/
+
+; IMAP
+match   imap-hello      tcp             imap                r/^\* OK.*IMAP/
+match   imap-hello      tcp             imap                r/^\* CAPABILITY.*IMAP4/
+
+; POP3
+match   pop3-hello      tcp             pop3                r/^\+OK.*POP3/
+match   pop3-hello      tcp             pop3                r/^\+OK/
+
+; VNC
+match   vnc-hello       tcp             vnc                 r/^RFB [0-9]{3}\.[0-9]{3}\n/
+
+; SMB/CIFS
+probe   smb             tcp/{139,445}   x"00 00 00 85 ff 53 4d 42 72 00 00 00 00 18 53 c8 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ff fe 00 00 00 00 00 62 00 02 50 43 20 4e 45 54 57 4f 52 4b 20 50 52 4f 47 52 41 4d 20 31 2e 30 00 02 4c 41 4e 4d 41 4e 31 2e 30 00 02 57 69 6e 64 6f 77 73 20 66 6f 72 20 57 6f 72 6b 67 72 6f 75 70 73 20 33 2e 31 61 00 02 4c 4d 31 2e 32 58 30 30 32 00 02 4c 41 4e 4d 41 4e 32 2e 31 00 02 4e 54 20 4c 4d 20 30 2e 31 32 00"
+match   smb             tcp             netbios-ssn         r/^\x00\x00\x00.*?\xff\x53\x4d\x42/
+match   smb             tcp             microsoft-ds        r/^\x00\x00\x00.*?[\xff\xfe]\x53\x4d\x42/
+
+; SMBv2/SMBv3
+probe   smb2            tcp/445         x"00 00 00 2f fe 53 4d 42 40 00 00 00 00 00 00 00 00 00 1f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+match   smb2            tcp             microsoft-ds        r/^\x00\x00\x00.*?\xfe\x53\x4d\x42/

@@ -39,22 +39,15 @@ pub enum Interface {
     },
 }
 impl Interface {
-    pub async fn new(name: String, gateway_v4: Ipv4Addr) -> io::Result<Interface> {
+    pub async fn new(
+        name: String,
+        v4_addr: Ipv4Addr,
+        v4_gateway: Ipv4Addr,
+    ) -> io::Result<Interface> {
         let iface = datalink::interfaces()
             .into_iter()
             .find(|iface| iface.name == name)
             .unwrap();
-
-        let v4_addr = iface
-            .ips
-            .iter()
-            .find(|net| net.contains(IpAddr::V4(gateway_v4)))
-            .map(IpNetwork::ip);
-        let v4_addr = match v4_addr {
-            Some(IpAddr::V4(addr)) => addr,
-            Some(_) => unreachable!("Unexpected network type"),
-            None => return Err(io::Error::from(io::ErrorKind::AddrNotAvailable)),
-        };
 
         match iface.mac {
             Some(mac) => {
@@ -71,7 +64,7 @@ impl Interface {
                         iface,
                         v4_addr,
                         mac,
-                        gateway: arp_probe(&mut tx, &mut rx, mac, v4_addr, gateway_v4).await?,
+                        gateway: arp_probe(&mut tx, &mut rx, mac, v4_addr, v4_gateway).await?,
                     })
                 } else {
                     unreachable!("Unexpected network type");
@@ -81,7 +74,7 @@ impl Interface {
         }
     }
 
-    pub fn open(&self) -> io::Result<IpSocket> {
+    pub fn open(&self) -> io::Result<IpSocket<'_>> {
         let chan = datalink::channel(
             &self.iface(),
             datalink::Config {

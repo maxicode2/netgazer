@@ -1,62 +1,71 @@
-use crate::rawsock::{Interface, IpPacket};
-use crate::scan::target::Targets;
-use crate::scan::tcp::tcp_probe_v4;
-use async_scoped::TokioScope;
-use governor::{Quota, RateLimiter};
-use nonzero_ext::nonzero;
-use pnet::packet::ip::IpNextHeaderProtocols;
-use pnet::packet::tcp::TcpPacket;
-use pnet::packet::Packet;
+use crate::rawsock::Interface;
+use crate::scan::target::{Target, Socket, Targets};
+use crate::scan::tcp::tcp_scan;
+use rules::Rules;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::time::Duration;
+use governor::Quota;
+use tokio::spawn;
+use tokio::sync::mpsc;
 
+mod result;
+pub mod rules;
 pub mod target;
 mod tcp;
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct ScanConfig {
     pub iface: Interface,
     pub src_v4: Ipv4Addr,
-    pub src_port: u16,
 
-    pub targets: Targets,
+    pub rules: Rules,
+
+    pub connect_timeout: Duration,
+    pub timeout: Duration,
+    pub max_banner_len: usize,
+
+    pub spew_rate: Quota,
+    pub spew_hwm: usize,
+    pub spew_buffer: usize,
 }
 
-pub async fn do_scan(config: ScanConfig) {
-    let rate = RateLimiter::direct(Quota::per_second(nonzero!(100_000_000u32)));
-    let config = Arc::new(config);
+pub async fn do_scan(cfg: ScanConfig, targets: Targets) {
+    let ctx = Arc::new(cfg);
 
-    TokioScope::scope_and_block(|s| {
-        s.spawn(async {
-            let config = Arc::clone(&config);
-            let mut sock = config.iface.open().unwrap();
+    let (tx, tcp_rx) = mpsc::channel::<Target>(1024);
+    let (syn_tx, mut syn_out) = mpsc::channel::<Target>(1024);
+    tx
+        .send(Target {
+            ip: Ipv4Addr::new(142, 250, 189, 206),
+            socket: Socket::TCP(80),
+        })
+        .await
+        .unwrap();
+    tx
+        .send(Target {
+            ip: Ipv4Addr::new(142, 250, 189, 206),
+            socket: Socket::TCP(443),
+        })
+        .await
+        .unwrap();
+    tx
+        .send(Target {
+            ip: Ipv4Addr::new(172, 65, 217, 91),
+            socket: Socket::TCP(25565),
+        })
+        .await
+        .unwrap();
 
-            for target in config.targets.iter_v4() {
-                rate.until_ready().await;
-                tcp_probe_v4(&config, &mut sock, target);
-            }
-        });
-
-        s.spawn(async {
-            let config = Arc::clone(&config);
-            let mut sock = config.iface.open().unwrap();
-
-            loop {
-                match sock.recv().unwrap() {
-                    Some(IpPacket::V4(ip_pk)) => match ip_pk.get_next_level_protocol() {
-                        IpNextHeaderProtocols::Tcp => {
-                            println!(
-                                "open: {:?}:{:?}",
-                                ip_pk.get_source(),
-                                TcpPacket::new(ip_pk.payload()).unwrap().get_source()
-                            );
-                        }
-                        _ => {}
-                    },
-                    Some(IpPacket::V6(_)) => todo!(),
-                    None => {}
-                }
-            }
-        });
-    });
+    tokio::try_join! {
+        spawn(async move {
+            tcp_scan(Arc::clone(&ctx), tcp_rx, syn_tx).await;
+        }),
+        // spawn(async move {
+        //     while let Some(target) = syn_out.recv().await {
+        //         println!("open: {:?}:{:?}", target.ip, target.socket);
+        //     }
+        // })
+    }
+    .unwrap();
 }
