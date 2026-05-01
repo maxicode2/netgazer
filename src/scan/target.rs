@@ -67,12 +67,12 @@ impl Iterator for TargetIterator {
     type Item = Target;
     fn next(&mut self) -> Option<Self::Item> {
         if self.i >= self.n {
+            self.ports.remove(0);
+            self.i = 0;
+
             if self.ports.len() == 0 {
                 return None;
             }
-
-            self.ports.remove(0);
-            self.i = 0;
         }
 
         let ret = Target {

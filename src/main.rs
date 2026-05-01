@@ -15,7 +15,7 @@ use ipnet::Ipv4Net;
 
 #[derive(Parser)]
 struct Cli {
-    #[arg(short = 'e', long = None)]
+    #[arg(short = 'e', long = "iface")]
     iface: String,
 
     #[arg(short = None, long = "src-ip")]
@@ -29,11 +29,27 @@ struct Cli {
 
     #[arg(short = 'p', long = "ports", value_delimiter = ',', value_parser = parse_num)]
     ports: Vec<u16>,
+
+    #[arg(short = None, long = "spew-rate")]
+    spew_rate: u32,
+
+    #[arg(short = None, long = "spew-hwm")]
+    spew_hwm: usize,
+
+    #[arg(short = None, long = "spew-buffer")]
+    spew_buffer: usize,
+
+    #[arg(required = true, value_delimiter = ',', value_parser = parse_subnet)]
+    targets: Vec<Ipv4Net>,
 }
 
-fn parse_num(s: &str) -> Result<i32, String> {
-    s.parse::<i32>()
+fn parse_num(s: &str) -> Result<u16, String> {
+    s.parse::<u16>()
         .map_err(|_| format!("`{s}` is not a valid integer"))
+}
+
+fn parse_subnet(s: &str) -> Result<Ipv4Net, String> {
+    s.parse::<Ipv4Net>().map_err(|_| format!("`{s}` is not a valid ipv4 address"))
 }
 
 #[tokio::main]
@@ -51,26 +67,16 @@ async fn main() {
 
         connect_timeout: Duration::from_secs(2),
         timeout: Duration::from_secs(2),
-        spew_rate: Quota::per_second(50_000.try_into().unwrap()),
-        spew_hwm: 8192,
-        spew_buffer: 50_000,
+        spew_rate: Quota::per_second(args.spew_rate.try_into().unwrap()),
+        spew_hwm: args.spew_hwm,
+        spew_buffer: args.spew_buffer,
         slurp_timeout: Duration::from_secs(10),
     };
 
     let targets = Targets::new(
-        vec![Ipv4Net::new(Ipv4Addr::new(1, 0, 0, 0), 8).unwrap()],
-        vec![21, 22, 23, 80, 443, 445, 3389, 3306, 5432, 8080, 8443, 9000, 18789],
+        args.targets,
+        args.ports,
     );
 
     do_scan(cfg, targets).await;
-
-    // let pb = ProgressBar::new(cfg.targets.len() as u64);
-    // pb.set_style(
-    //     ProgressStyle::default_bar()
-    //         .template("{spinner:.green} [{eta_precise}>{elapsed_precise}] [{bar:40.cyan/blue}] {pos}/{len} ({per_sec}) active:{active} nyield:{nyield}")
-    //         .unwrap()
-    //         .progress_chars("#>-")
-    // );
-    //
-    // pb.finish_with_message("Scan complete");
 }
