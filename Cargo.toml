@@ -19,6 +19,8 @@ regex-syntax = "0.8.8"
 tokio-stream = "0.1.18"
 log = "0.4.29"
 duckdb = { version = "1.4.4", features = ["bundled"] }
+num-traits = "0.2.19"
+ipnet = "2.12.0"
 
 [profile.release]
 opt-level = 3

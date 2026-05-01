@@ -1,19 +1,19 @@
 use crate::rawsock::IpPacket;
 use crate::scan::ScanConfig;
-use crate::scan::result::PortState;
-use crate::scan::target::{Target, Socket};
+use crate::scan::result::{PortState, TargetResult};
+use crate::scan::target::{Socket, Target};
 use governor::clock::Clock;
-use governor::{Quota, RateLimiter};
+use governor::{RateLimiter};
 use pnet::packet::ip::IpNextHeaderProtocols;
 use pnet::packet::ipv4::{MutableIpv4Packet, checksum as ipv4_checksum};
 use pnet::packet::tcp::{MutableTcpPacket, TcpFlags, TcpPacket, ipv4_checksum as tcp_checksum};
 use pnet::packet::{MutablePacket, Packet};
-use std::io;
+use std::hash::{DefaultHasher, Hasher};
 use std::net::{Ipv4Addr, TcpListener};
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::io;
 use tokio::sync::mpsc;
 use tokio_stream::Stream;
 use tokio_stream::wrappers::ReceiverStream;
@@ -21,7 +21,7 @@ use tokio_stream::wrappers::ReceiverStream;
 pub fn tcp_syn_scan(
     cfg: Arc<ScanConfig>,
     mut inp: mpsc::Receiver<Target>,
-) -> impl Stream<Item = (Target, PortState)> {
+) -> impl Stream<Item=TargetResult> {
     let (sink, out) = mpsc::channel(cfg.spew_buffer);
     let backpressure = sink.clone();
 
@@ -35,7 +35,9 @@ pub fn tcp_syn_scan(
         let mut probe = DialProbe::new();
 
         while let Some(target) = inp.blocking_recv() {
-            while backpressure.capacity() >= send_cfg.spew_hwm {
+            // TODO: call yield_now?
+
+            while backpressure.capacity() <= send_cfg.spew_hwm {
                 sleep(Duration::from_millis(100)); // TODO: calculate based on rate
                 log::warn!("SYN Buffer high water mark reached. Is the send thread too slow?")
             }
@@ -55,34 +57,53 @@ pub fn tcp_syn_scan(
         let ctx = recv_ctx;
         let mut sock = ctx.iface.open().unwrap();
 
-        while !send_thread.is_finished() {
-            let res = sock.recv().unwrap();
-            let (target, proto, payload) = match &res {
-                Some(IpPacket::V4(ip_pk)) => (
-                    |socket| {
-                        Target {
-                            ip: ip_pk.get_source(),
-                            socket,
-                        }
-                    },
-                    ip_pk.get_next_level_protocol(),
-                    ip_pk.payload(),
-                ),
+        // Time to break at; filled in once the send thread finishes
+        let mut finish_at = None;
+
+        loop {
+            // TODO: call yield_now?
+
+            if let Some(finish_at) = finish_at {
+                if Instant::now() >= finish_at {
+                    break;
+                }
+            }
+            else if send_thread.is_finished() {
+                finish_at = Some(Instant::now() + cfg.slurp_timeout);
+                println!("Waiting up to {:?} for remaining probe responses", cfg.slurp_timeout);
+            }
+
+            let pk = sock.recv().unwrap();
+            let pk = match &pk {
+                Some(IpPacket::V4(ip_pk)) => ip_pk,
                 Some(IpPacket::V6(_)) => todo!(),
                 None => continue,
             };
+            let ip = pk.get_source();
 
-            match proto {
+            match pk.get_next_level_protocol() {
                 IpNextHeaderProtocols::Tcp => {
-                    let pk = TcpPacket::new(payload).unwrap();
-                    let socket = target(Socket::TCP(pk.get_source()));
+                    let pk = TcpPacket::new(pk.payload()).unwrap();
+
+                    if pk.get_acknowledgement() != target2seq(ip, pk.get_source()) + 1 {
+                        continue;
+                    }
+
                     let state = if pk.get_flags() & (TcpFlags::SYN | TcpFlags::ACK) > 0 {
                         PortState::Open
                     } else {
+                        // TODO: do all other cases really indicate closure?
                         PortState::Closed
                     };
 
-                    sink.blocking_send((socket, state)).unwrap();
+                    sink.blocking_send(TargetResult {
+                        target: Target {
+                            ip,
+                            socket: Socket::TCP(pk.get_source()),
+                        },
+                        state,
+                    })
+                        .unwrap();
                 }
                 _ => continue,
             }
@@ -125,7 +146,7 @@ impl DialProbe {
         let mut tcp_pk = MutableTcpPacket::new(ip_pk.payload_mut()).unwrap();
         tcp_pk.set_source(src_port);
         tcp_pk.set_destination(dst_port);
-        tcp_pk.set_sequence(rand::random());
+        tcp_pk.set_sequence(target2seq(dst_ip, dst_port));
         tcp_pk.set_acknowledgement(0);
         tcp_pk.set_data_offset(5);
         tcp_pk.set_flags(TcpFlags::SYN);
@@ -137,6 +158,14 @@ impl DialProbe {
 
         &self.buf
     }
+}
+
+/// Used to authenticate SYN probe responses
+fn target2seq(ip: Ipv4Addr, port: u16) -> u32 {
+    let mut h = DefaultHasher::new();
+    h.write_u32(ip.to_bits());
+    h.write_u16(port);
+    h.finish() as u32
 }
 
 struct PortRSVP {

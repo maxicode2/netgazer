@@ -3,18 +3,18 @@ use crate::scan::target::Target;
 use crate::scan::tcp::syn::tcp_syn_scan;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tokio_stream::{Stream, StreamExt};
+use tokio_stream::StreamExt;
+use crate::scan::result::TargetResult;
 
-mod connect;
 mod syn;
 
 pub async fn tcp_scan(
-    ctx: Arc<ScanConfig>,
+    cfg: Arc<ScanConfig>,
     inp: mpsc::Receiver<Target>,
-    out: mpsc::Sender<Target>,
+    out: mpsc::Sender<TargetResult>,
 ) {
-    let mut syn = tcp_syn_scan(ctx, inp);
-    while let Some((target, state)) = syn.next().await {
-        println!("{:?}: {target}", state);
+    let mut syn = tcp_syn_scan(cfg, inp);
+    while let Some(result) = syn.next().await {
+        out.send(result).await.unwrap();
     }
 }
